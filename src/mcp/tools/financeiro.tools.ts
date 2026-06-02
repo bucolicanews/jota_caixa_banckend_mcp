@@ -8,31 +8,27 @@ export const financeiroToolDefinitions: Tool[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        admin_id: { type: 'string', description: 'ID do admin/contador' },
+        admin_id: { type: 'string', description: 'ID do admin/contador (proprietario_id)' },
         status: { type: 'string', enum: ['pendente', 'pago', 'vencido', 'cancelado'] },
-        mes: { type: 'number' },
-        ano: { type: 'number' },
       },
       required: ['admin_id'],
     },
   },
   {
     name: 'listar_contas_pagar',
-    description: 'Lista contas a pagar com parcelas. Filtra por status e/ou período.',
+    description: 'Lista contas a pagar com parcelas. Filtra por status.',
     inputSchema: {
       type: 'object',
       properties: {
         admin_id: { type: 'string' },
         status: { type: 'string', enum: ['pendente', 'pago', 'vencido', 'cancelado'] },
-        mes: { type: 'number' },
-        ano: { type: 'number' },
       },
       required: ['admin_id'],
     },
   },
   {
     name: 'buscar_resumo_financeiro',
-    description: 'Resumo financeiro do mês: total a receber, a pagar, vencidos e saldo.',
+    description: 'Resumo financeiro do mês: total a receber, a pagar e vencidos.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -45,14 +41,14 @@ export const financeiroToolDefinitions: Tool[] = [
   },
   {
     name: 'listar_lancamentos',
-    description: 'Lista lançamentos contábeis de um período.',
+    description: 'Lista lançamentos financeiros de um período.',
     inputSchema: {
       type: 'object',
       properties: {
         admin_id: { type: 'string' },
         mes: { type: 'number' },
         ano: { type: 'number' },
-        conta_id: { type: 'string', description: 'Filtrar por conta específica do plano de contas' },
+        conta_id: { type: 'string', description: 'Filtrar por conta contábil' },
       },
       required: ['admin_id', 'mes', 'ano'],
     },
@@ -65,16 +61,11 @@ export async function executarFinanceiroTool(
   supabase: SupabaseClient,
 ) {
   switch (nome) {
-    case 'listar_contas_receber':
-      return listarContasReceber(args, supabase);
-    case 'listar_contas_pagar':
-      return listarContasPagar(args, supabase);
-    case 'buscar_resumo_financeiro':
-      return buscarResumoFinanceiro(args, supabase);
-    case 'listar_lancamentos':
-      return listarLancamentos(args, supabase);
-    default:
-      return null;
+    case 'listar_contas_receber': return listarContasReceber(args, supabase);
+    case 'listar_contas_pagar': return listarContasPagar(args, supabase);
+    case 'buscar_resumo_financeiro': return buscarResumoFinanceiro(args, supabase);
+    case 'listar_lancamentos': return listarLancamentos(args, supabase);
+    default: return null;
   }
 }
 
@@ -82,11 +73,11 @@ async function listarContasReceber(args: any, supabase: SupabaseClient) {
   let query = supabase
     .from('admin_contas_receber')
     .select(`
-      id, descricao, valor_total, status, criado_em,
-      admin_parcelas_receber(id, numero_parcela, valor, data_vencimento, status, pagbank_status)
+      id, descricao, valor_total, status, created_at,
+      admin_parcelas_receber(id, numero_parcela, valor_parcela, data_vencimento, status, pagbank_status)
     `)
     .eq('admin_id', args.admin_id)
-    .order('criado_em', { ascending: false });
+    .order('created_at', { ascending: false });
 
   if (args.status) query = query.eq('status', args.status);
 
@@ -100,7 +91,7 @@ async function listarContasPagar(args: any, supabase: SupabaseClient) {
     .from('admin_contas_pagar')
     .select(`
       id, descricao, valor_total, status, criado_em,
-      admin_parcelas_pagar(id, numero_parcela, valor, data_vencimento, status)
+      admin_parcelas_pagar(id, numero_parcela, valor_parcela, data_vencimento, status)
     `)
     .eq('admin_id', args.admin_id)
     .order('criado_em', { ascending: false });
@@ -119,20 +110,20 @@ async function buscarResumoFinanceiro(args: any, supabase: SupabaseClient) {
   const [receber, pagar] = await Promise.all([
     supabase
       .from('admin_parcelas_receber')
-      .select('valor, status, data_vencimento')
+      .select('valor_parcela, status, data_vencimento')
       .eq('admin_id', args.admin_id)
       .gte('data_vencimento', inicio)
       .lte('data_vencimento', fim),
     supabase
       .from('admin_parcelas_pagar')
-      .select('valor, status, data_vencimento')
+      .select('valor_parcela, status, data_vencimento')
       .eq('admin_id', args.admin_id)
       .gte('data_vencimento', inicio)
       .lte('data_vencimento', fim),
   ]);
 
   const somarPor = (rows: any[], status: string) =>
-    (rows ?? []).filter((r) => r.status === status).reduce((s, r) => s + (r.valor ?? 0), 0);
+    (rows ?? []).filter((r) => r.status === status).reduce((s, r) => s + (r.valor_parcela ?? 0), 0);
 
   return {
     periodo: `${args.mes}/${args.ano}`,
@@ -155,15 +146,13 @@ async function listarLancamentos(args: any, supabase: SupabaseClient) {
 
   let query = supabase
     .from('lancamentos')
-    .select('id, data, historico, valor, tipo, conta_debito_id, conta_credito_id')
-    .eq('admin_id', args.admin_id)
-    .gte('data', inicio)
-    .lte('data', fim)
-    .order('data', { ascending: false });
+    .select('id, data_movimentacao, descricao, valor, tipo, conta_contabil_id, criado_em')
+    .eq('proprietario_id', args.admin_id)
+    .gte('data_movimentacao', inicio)
+    .lte('data_movimentacao', fim)
+    .order('data_movimentacao', { ascending: false });
 
-  if (args.conta_id) {
-    query = query.or(`conta_debito_id.eq.${args.conta_id},conta_credito_id.eq.${args.conta_id}`);
-  }
+  if (args.conta_id) query = query.eq('conta_contabil_id', args.conta_id);
 
   const { data, error } = await query.limit(100);
   if (error) throw error;
